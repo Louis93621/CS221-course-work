@@ -1,0 +1,16 @@
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.2.0">
+  <id>desktop</id>
+  <formats><format>zip</format></formats>
+  <baseDirectory>course-builder</baseDirectory>
+  <files>
+    <file><source>${project.build.directory}/${project.build.finalName}.jar</source></file>
+    <file><source>src/assembly/START.md</source></file>
+  </files>
+  <dependencySets>
+    <dependencySet>
+      <outputDirectory>lib</outputDirectory>
+      <useProjectArtifact>false</useProjectArtifact>
+      <scope>runtime</scope>
+    </dependencySet>
+  </dependencySets>
+</assembly>
