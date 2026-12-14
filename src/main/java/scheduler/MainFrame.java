@@ -1,256 +1,350 @@
 package scheduler;
 
-import java.awt.BorderLayout;
-import java.awt.Component;
-import java.awt.FlowLayout;
-import java.awt.GridLayout;
-import java.awt.GraphicsEnvironment;
-import java.awt.event.WindowAdapter;
-import java.awt.event.WindowEvent;
-import java.io.IOException;
-import java.sql.SQLException;
-import java.text.ParseException;
-import java.util.List;
-import javax.swing.*;
-import javax.swing.table.DefaultTableModel;
+import static scheduler.Style.*;
+import static javax.swing.BorderFactory.*;
 
-/** Swing views share one semester, class and student selection. */
+import java.awt.*;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.concurrent.Executor;
+import javax.swing.*;
+import scheduler.Plan.Item;
+import scheduler.Scheduler.Student;
+
+/** Keeps the desktop and the stored semester in sync without querying JDBC in paint or selection events. */
 public final class MainFrame extends JPanel {
     private final Scheduler scheduler;
-    private final JComboBox<String> semester = new JComboBox<>();
-    private final JComboBox<String> course = new JComboBox<>();
-    private final JComboBox<String> offering = new JComboBox<>();
-    private final JComboBox<Scheduler.Student> student = new JComboBox<>();
-    private final DefaultTableModel classes = table("Course", "Description", "Seats");
-    private final DefaultTableModel schedule = table("Course", "Status");
-    private final DefaultTableModel roster = table("Student ID", "First name", "Last name", "Status");
-    private final JTextArea message = new JTextArea(3, 60);
-    private boolean refreshing;
+    private final Executor worker;
+    private final JComboBox<String> semester = selector("Semester", 155);
+    private final JComboBox<Student> student = selector("Student", 210);
+    private final Planner planner = new Planner();
+    private final Catalog catalog = planner.catalog;
+    private final Roster roster = new Roster();
+    private final Management management;
+    private final JLabel message = label("Opening catalog…", 13, false, MUTED);
+    private final CardLayout layout = new CardLayout();
+    private final JPanel pages = new JPanel(layout);
+    private final ButtonGroup navigation = new ButtonGroup();
+    private Scheduler.Snapshot plan;
+    private List<Item> items = List.of();
+    private boolean rendering;
+    private boolean busy;
 
-    public static void main(String[] args) throws IOException, SQLException {
-        if (GraphicsEnvironment.isHeadless()) {
-            throw new IllegalStateException("The scheduler needs a desktop display. Run mvn verify for headless tests.");
-        }
-        var database = new Database("jdbc:derby:data/scheduler");
-        var scheduler = new Scheduler(database);
-        SwingUtilities.invokeLater(() -> {
-            var window = new JFrame("Course Scheduler");
-            window.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            window.addWindowListener(new WindowAdapter() {
-                @Override public void windowClosing(WindowEvent event) {
-                    try {
-                        database.close();
-                    } catch (SQLException error) {
-                        JOptionPane.showMessageDialog(window, "Database shutdown failed. SQL state " + error.getSQLState());
-                    }
-                }
-            });
-            window.setContentPane(new MainFrame(scheduler));
-            window.pack();
-            window.setLocationRelativeTo(null);
-            window.setVisible(true);
-        });
+    public static void main(String[] args) throws Exception {
+        Desktop.launch(args);
     }
 
     MainFrame(Scheduler scheduler) {
-        super(new BorderLayout(8, 8));
+        this(scheduler, Runnable::run, false);
+    }
+
+    MainFrame(Scheduler scheduler, Executor worker, boolean demo) {
+        super(new BorderLayout());
         this.scheduler = scheduler;
-        setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
-        add(row(new JLabel("Semester"), semester, new JLabel("Class"), offering,
-                new JLabel("Student"), student), BorderLayout.NORTH);
-
-        var tabs = new JTabbedPane();
-        tabs.addTab("Admin", adminPanel());
-        tabs.addTab("Student", studentPanel());
-        tabs.addTab("Class roster", scrollTable(roster));
-        add(tabs);
-        message.setEditable(false);
-        message.setLineWrap(true);
-        message.setWrapStyleWord(true);
-        add(new JScrollPane(message), BorderLayout.SOUTH);
-        semester.addActionListener(event -> refresh());
-        offering.addActionListener(event -> refresh());
-        student.addActionListener(event -> refresh());
-        refresh();
+        this.worker = worker;
+        management = new Management(new Management.Listener() {
+            public void semester(String name) {
+                submit(() -> {
+                    scheduler.addSemester(name);
+                    return "Added " + name + ".";
+                }, name, person(), null);
+            }
+            public void course(String code, String title) {
+                submit(() -> {
+                    scheduler.addCourse(code, title);
+                    return "Added " + code + " to the catalog.";
+                }, term(), person(), catalog.code(), () -> management.selectCourse(code));
+            }
+            public void student(String id, String first, String last) {
+                submit(() -> {
+                    scheduler.addStudent(id, first, last);
+                    return "Added " + first + " " + last + ".";
+                }, term(), new Student(id, first, last), catalog.code());
+            }
+            public void offering(String code, int seats, int credits, Scheduler.Meeting meeting) {
+                String term = term();
+                submit(() -> {
+                    scheduler.addClass(term, code, seats, credits, meeting);
+                    return "Added " + code + " to " + term + ".";
+                }, term, person(), code);
+            }
+        });
+        management.setBorder(createEmptyBorder(22, 24, 20, 24));
+        pages.add(planner, "Planner");
+        pages.add(roster, "Roster");
+        pages.add(management, "Manage");
+        add(header(demo), BorderLayout.NORTH);
+        add(pages);
+        add(footer(demo), BorderLayout.SOUTH);
+        actions();
+        submit(() -> demo ? "Explore the sample semester. Changes are discarded on exit."
+                : "Ready. Open Manage to add a semester, a course or a student.");
     }
 
-    private JPanel adminPanel() {
-        var panel = new JPanel(new GridLayout(0, 1, 4, 4));
-        var term = new JTextField(16);
-        panel.add(row(new JLabel("Semester"), term, button("Add semester", () -> {
-            scheduler.addSemester(term.getText());
-            return "Added semester " + term.getText();
-        })));
-
-        var code = new JTextField(10);
-        var description = new JTextField(25);
-        panel.add(row(new JLabel("Code"), code, new JLabel("Description"), description,
-                button("Add course", () -> {
-                    scheduler.addCourse(code.getText(), description.getText());
-                    return "Added course " + code.getText();
-                })));
-
-        var seats = new JSpinner(new SpinnerNumberModel(1, 1, 99999, 1));
-        panel.add(row(new JLabel("Course"), course, new JLabel("Seats"), seats,
-                button("Add class", () -> {
-                    try {
-                        seats.commitEdit();
-                    } catch (ParseException error) {
-                        throw new IllegalArgumentException("Enter a valid seat count.");
-                    }
-                    scheduler.addClass(selected(semester), selected(course), (Integer) seats.getValue());
-                    return "Added " + selected(course) + " to " + selected(semester);
-                })));
-
-        var id = new JTextField(10);
-        var first = new JTextField(12);
-        var last = new JTextField(12);
-        panel.add(row(new JLabel("ID"), id, new JLabel("First name"), first,
-                new JLabel("Last name"), last, button("Add student", () -> {
-                    scheduler.addStudent(id.getText(), first.getText(), last.getText());
-                    return "Added student " + id.getText();
-                })));
-
-        panel.add(row(button("Remove class", this::removeClass), button("Remove student", this::removeStudent)));
-        return panel;
+    private static <T> JComboBox<T> selector(String name, int width) {
+        var box = new JComboBox<T>();
+        box.setName(name);
+        box.getAccessibleContext().setAccessibleName(name);
+        box.setFont(font(13, true));
+        box.setPreferredSize(new Dimension(width, 36));
+        box.setMaximumSize(box.getPreferredSize());
+        var renderer = new DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        box.setRenderer(renderer);
+        return box;
     }
 
-    private JPanel studentPanel() {
-        var panel = new JPanel(new BorderLayout());
-        var tables = new JPanel(new GridLayout(1, 2, 8, 0));
-        var catalog = scrollTable(classes);
-        var registrations = scrollTable(schedule);
-        catalog.setBorder(BorderFactory.createTitledBorder("Classes this semester"));
-        registrations.setBorder(BorderFactory.createTitledBorder("Selected student's schedule"));
-        tables.add(catalog);
-        tables.add(registrations);
-        panel.add(tables);
-        panel.add(row(button("Enroll", () -> {
-            String status = scheduler.enroll(selected(semester), selected(offering), selected(student).id());
-            return selected(student) + " / " + selected(offering) + " / " + status;
-        }), button("Withdraw", () ->
-                describe(scheduler.withdraw(selected(semester), selected(offering), selected(student).id())))),
-                BorderLayout.SOUTH);
-        return panel;
+    private JPanel header(boolean demo) {
+        var brand = label("Course Builder", 19, true, WHITE);
+        brand.setIcon(Glyph.LOGO);
+        brand.setIconTextGap(10);
+        var head = row(6, brand, Box.createHorizontalStrut(20), tab("Planner"), tab("Roster"), tab("Manage"),
+                Box.createHorizontalGlue(), label(demo ? "DEMO  " : "", 11, true, new Color(0xc8fe89)), semester,
+                Box.createHorizontalStrut(2), student);
+        head.setOpaque(true);
+        head.setBackground(INK);
+        head.setBorder(createEmptyBorder(15, 24, 15, 24));
+        return head;
     }
 
-    private String removeClass() throws SQLException {
-        String term = selected(semester);
-        String code = selected(offering);
-        if (!confirm("Remove " + code + " from " + term + " and clear its roster?")) return "Canceled.";
-        var summary = new StringBuilder("Removed " + code + " from " + term);
-        for (var entry : scheduler.removeClass(term, code)) {
-            summary.append("\n").append(entry.student()).append(" / ").append(entry.status());
-        }
-        return summary.toString();
+    private JToggleButton tab(String title) {
+        var b = new JToggleButton(title);
+        b.setFont(font(14, true));
+        b.setBackground(INK);
+        b.setForeground(new Color(0xd7daea));
+        b.setMargin(new Insets(8, 14, 8, 14));
+        b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        b.putClientProperty("FlatLaf.style", "arc: 14; borderWidth: 0; selectedBackground: #444169; "
+                + "selectedForeground: #ffffff; hoverBackground: #343751; pressedBackground: #424665");
+        navigation.add(b);
+        b.setSelected(title.equals("Planner"));
+        b.addActionListener(e -> {
+            if (title.equals("Roster") && plan != null) roster.update(plan, items, person(), catalog.code());
+            layout.show(pages, title);
+        });
+        return b;
     }
 
-    private String removeStudent() throws SQLException {
-        var person = selected(student);
-        if (!confirm("Remove " + person + " from all semesters?")) return "Canceled.";
-        var summary = new StringBuilder("Removed " + person);
-        for (var drop : scheduler.removeStudent(person.id())) summary.append("\n").append(describe(drop));
-        return summary.toString();
+    private JPanel footer(boolean demo) {
+        var footer = new JPanel(new BorderLayout(10, 0));
+        footer.setBackground(WHITE);
+        footer.setBorder(createCompoundBorder(createMatteBorder(1, 0, 0, 0, LINE), createEmptyBorder(10, 22, 10, 24)));
+        message.setName("feedback");
+        footer.add(message);
+        footer.add(label(demo ? "Temporary database" : "Local database", 12, false, MUTED), BorderLayout.EAST);
+        return footer;
     }
 
-    private boolean confirm(String question) {
-        return JOptionPane.showConfirmDialog(this, question, "Confirm removal",
-                JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
-    }
+    private Student person() { return (Student) student.getSelectedItem(); }
+    private String term() { return (String) semester.getSelectedItem(); }
 
-    private static String describe(Scheduler.Drop drop) {
-        return "Withdrew from " + drop.code() + " (" + drop.semester() + ")."
-                + drop.promotedId().map(id -> " Promoted student " + id + ".").orElse("");
-    }
-
-    private interface Action {
-        String run() throws SQLException;
-    }
-
-    private JButton button(String title, Action action) {
-        var button = new JButton(title);
-        button.addActionListener(event -> {
-            try {
-                message.setText(action.run());
-                refresh();
-            } catch (IllegalArgumentException error) {
-                message.setText(error.getMessage());
-            } catch (SQLException error) {
-                message.setText(switch (String.valueOf(error.getSQLState())) {
-                    case "23505" -> "This record already exists.";
-                    case "22001" -> "One of the fields is too long.";
-                    default -> "Could not save changes. Database error " + error.getSQLState();
+    private void actions() {
+        semester.addActionListener(e -> {
+            if (!rendering && !busy) submit(() -> "Semester loaded.");
+        });
+        student.addActionListener(e -> {
+            if (!rendering && !busy && plan != null) {
+                renderStudent(catalog.code());
+                feedback("Showing " + person() + ".", false);
+            }
+        });
+        catalog.enroll.addActionListener(e -> {
+            var item = catalog.selected();
+            var person = person();
+            var term = term();
+            if (item == null || person == null) return;
+            submit(() -> {
+                String status = scheduler.enroll(term, item.code(), person.id());
+                return (status.equals("scheduled") ? "Enrolled in " : "Joined the waitlist for ") + item.code() + ".";
+            });
+        });
+        catalog.withdraw.addActionListener(e -> {
+            var item = catalog.selected();
+            var person = person();
+            var term = term();
+            if (item == null || person == null) return;
+            submit(() -> describe(scheduler.withdraw(term, item.code(), person.id())));
+        });
+        catalog.swap.addActionListener(e -> swap());
+        roster.capacity.addActionListener(e -> resizeClass());
+        roster.edit.addActionListener(e -> {
+            var item = roster.selected();
+            var term = term();
+            if (busy || item == null) return;
+            Management.edit(this, item.course(), (credits, meeting) -> submit(() -> {
+                scheduler.reschedule(term, item.code(), credits, meeting);
+                return "Updated " + item.code() + " without changing the roster.";
+            }, term, person(), item.code()));
+        });
+        roster.removeClass.addActionListener(e -> {
+            var item = roster.selected();
+            var term = term();
+            if (item != null && confirm("Remove " + item.code() + " from " + term + " and clear its roster?")) {
+                submit(() -> {
+                    int removed = scheduler.removeClass(term, item.code()).size();
+                    return "Removed " + item.code() + " and cleared " + removed + " registrations.";
                 });
             }
         });
-        return button;
+        roster.removeStudent.addActionListener(e -> {
+            var person = person();
+            if (person != null && confirm("Remove " + person + " and all their registrations in every semester?")) {
+                submit(() -> {
+                    var drops = scheduler.removeStudent(person.id());
+                    return "Removed " + person + ". Withdrawals: " + drops.size() + ". Promotions: "
+                            + drops.stream().filter(drop -> drop.promotedId().isPresent()).count() + ".";
+                });
+            }
+        });
+        planner.export.addActionListener(e -> {
+            if (busy || plan == null) return;
+            try {
+                String result = ExportDialog.save(this, plan, items);
+                if (result != null) feedback(result, false);
+            } catch (Exception error) {
+                feedback(error.getMessage(), true);
+            }
+        });
     }
 
-    private void refresh() {
-        if (refreshing) return;
-        refreshing = true;
+    private boolean confirm(String question) {
+        return !busy && JOptionPane.showConfirmDialog(this, question, "Confirm removal",
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) == JOptionPane.YES_OPTION;
+    }
+
+    private void resizeClass() {
+        var item = roster.selected();
+        if (item == null || busy) return;
+        String term = term();
         try {
-            classes.setRowCount(0);
-            schedule.setRowCount(0);
-            roster.setRowCount(0);
-            choices(semester, scheduler.semesters());
-            choices(course, scheduler.courseCodes());
-            choices(student, scheduler.students());
-            if (semester.getItemCount() == 0) return;
-            String term = selected(semester);
-            var offerings = scheduler.classes(term);
-            choices(offering, offerings.stream().map(Scheduler.Offering::code).toList());
-            for (var item : offerings) {
-                classes.addRow(new Object[]{item.code(), item.description(), item.seats()});
-            }
-            if (student.getItemCount() > 0) {
-                for (var entry : scheduler.schedule(term, selected(student).id())) {
-                    schedule.addRow(new Object[]{entry.code(), entry.status()});
-                }
-            }
-            if (offering.getItemCount() > 0) {
-                for (var entry : scheduler.roster(term, selected(offering))) {
-                    var s = entry.student();
-                    roster.addRow(new Object[]{s.id(), s.firstName(), s.lastName(), entry.status()});
-                }
-            }
-        } catch (SQLException error) {
-            message.setText("Could not refresh the view. Database error " + error.getSQLState());
-        } finally {
-            refreshing = false;
+            roster.seats.commitEdit();
+        } catch (java.text.ParseException error) {
+            feedback("Enter a positive whole number of seats.", true);
+            return;
         }
+        int seats = (Integer) roster.seats.getValue();
+        submit(() -> {
+            var promoted = scheduler.resize(term, item.code(), seats);
+            return item.code() + " now has " + seats + " seats. Promoted " + promoted.size() + " from the waitlist.";
+        }, term, person(), item.code());
     }
 
-    private static <T> T selected(JComboBox<T> box) {
-        if (box.getSelectedIndex() < 0) throw new IllegalArgumentException("Choose the required items first.");
-        return box.getItemAt(box.getSelectedIndex());
+    private void swap() {
+        var target = catalog.selected();
+        var from = catalog.swapSource();
+        if (busy || from == null || person() == null) return;
+        var choices = target.registered() ? Plan.replacements(items, from) : List.of(target);
+        if (choices.isEmpty()) return;
+        var box = new JComboBox<>(choices.toArray(Item[]::new));
+        var renderer = new DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        box.setRenderer(renderer);
+        box.setPreferredSize(new Dimension(430, 36));
+        var details = label("", 13, false, MUTED);
+        box.addActionListener(e -> {
+            var choice = (Item) box.getSelectedItem();
+            details.setText(meeting(choice.meeting()) + "   ·   " + choice.course().credits() + " credits");
+        });
+        box.setSelectedIndex(0);
+        var result = JOptionPane.showConfirmDialog(this, new Object[]{
+                "Replace " + from.code() + " with an open class that fits your week.", box, details,
+                "Your original seat is kept if the exchange fails."}, "Swap course",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (result != JOptionPane.OK_OPTION) return;
+        var to = (Item) box.getSelectedItem();
+        var person = person();
+        String term = term();
+        submit(() -> {
+            var drop = scheduler.swap(term, from.code(), to.code(), person.id());
+            return describe(drop) + " Enrolled in " + to.code() + ".";
+        }, term, person, to.code());
     }
 
-    private static <T> void choices(JComboBox<T> box, List<T> values) {
-        Object previous = box.getSelectedItem();
-        var model = new DefaultComboBoxModel<T>();
-        model.addAll(values);
-        if (!values.isEmpty()) model.setSelectedItem(values.contains(previous) ? previous : values.get(0));
-        box.setModel(model);
+    private static String describe(Scheduler.Drop drop) {
+        return "Withdrew from " + drop.code() + "." + drop.promotedId().map(id -> " Promoted " + id + ".").orElse("");
     }
 
-    private static JPanel row(Component... components) {
-        var panel = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 6));
-        for (var component : components) panel.add(component);
-        return panel;
+    private interface Operation { String run() throws SQLException; }
+
+    private void submit(Operation action) {
+        submit(action, term(), person(), catalog.code());
     }
 
-    private static DefaultTableModel table(String... headings) {
-        return new DefaultTableModel(headings, 0) {
-            @Override public boolean isCellEditable(int row, int column) {
-                return false;
+    private void submit(Operation action, String term, Student who, String preferred) {
+        submit(action, term, who, preferred, () -> {});
+    }
+
+    private void submit(Operation action, String term, Student who, String preferred, Runnable onSuccess) {
+        if (busy) {
+            feedback("An update is in progress. Please try again when it finishes.", false);
+            return;
+        }
+        busy = true;
+        semester.setEnabled(false);
+        student.setEnabled(false);
+        feedback("Updating…", false);
+        worker.execute(() -> {
+            String result = null;
+            try {
+                result = action.run();
+                Scheduler.Snapshot snapshot = scheduler.snapshot(term);
+                String note = result;
+                finish(() -> {
+                    plan = snapshot;
+                    semester.setModel(new DefaultComboBoxModel<>(plan.terms().toArray(String[]::new)));
+                    semester.setSelectedItem(plan.term());
+                    student.setModel(new DefaultComboBoxModel<>(plan.students().toArray(Student[]::new)));
+                    if (who != null && plan.students().contains(who)) student.setSelectedItem(who);
+                    management.update(plan.courses(), plan.term());
+                    renderStudent(preferred);
+                    onSuccess.run();
+                    feedback(note, false);
+                });
+            } catch (SQLException | IllegalArgumentException error) {
+                String note = result == null ? explain(error) : result + " View refresh failed. Reopen the application.";
+                finish(() -> {
+                    if (plan != null) semester.setSelectedItem(plan.term());
+                    feedback(note, true);
+                });
+            }
+        });
+    }
+
+    private void finish(Runnable update) {
+        Runnable apply = () -> {
+            rendering = true;
+            try {
+                update.run();
+            } finally {
+                busy = false;
+                rendering = false;
+                semester.setEnabled(semester.getItemCount() > 0);
+                student.setEnabled(student.getItemCount() > 0);
             }
         };
+        if (SwingUtilities.isEventDispatchThread()) apply.run();
+        else SwingUtilities.invokeLater(apply);
     }
 
-    private static JScrollPane scrollTable(DefaultTableModel model) {
-        var table = new JTable(model);
-        table.setFillsViewportHeight(true);
-        return new JScrollPane(table);
+    private void renderStudent(String preferred) {
+        items = Plan.items(plan, person());
+        planner.update(items, person() != null, preferred);
+        roster.update(plan, items, person(), preferred);
+    }
+
+    private static String explain(Exception error) {
+        if (!(error instanceof SQLException sql)) return error.getMessage();
+        if ("23505".equals(sql.getSQLState()) || String.valueOf(sql.getMessage()).contains("UNIQUE constraint")) {
+            return "This record already exists. Check the student ID, semester or course code.";
+        }
+        if (sql.getErrorCode() == 5) return "Database is busy. Please try again.";
+        if (sql.getErrorCode() == 19 || "22001".equals(sql.getSQLState())) return "Check the field lengths and class details.";
+        return "Could not update the database. Check your local file and try again.";
+    }
+
+    private void feedback(String text, boolean error) {
+        message.setForeground(error ? DANGER : MUTED);
+        message.setText(text);
+        message.setToolTipText(" " + text);
     }
 }

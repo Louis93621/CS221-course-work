@@ -23,9 +23,14 @@
 hs_err_pid*
 replay_pid*
 
-# Local builds, IDE settings and embedded Derby data
+# Local builds, IDE settings and local databases
 /target/
 /data/
 .idea/
 *.iml
 .DS_Store
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.ics

@@ -1,67 +1,79 @@
-# Course Scheduler · CS221
+# Course Builder · CS221
 
-A Java Swing desktop application for semester planning, enrollment and waitlists.
-It stores data locally in Apache Derby. A student can register for a class,
-see their schedule and withdraw. An administrator can create offerings,
-inspect rosters and remove classes or students.
+A desktop course planner for building a conflict-free week, swapping classes without losing a seat and managing a first-in, first-out waitlist. The app stores each local catalog in a SQLite file and runs offline. The original NetBeans project and Derby database remain in their two course archives.
 
-## Run locally
+![Course Builder showing an enrolled student's weekly calendar, a searchable catalog and a dashed Friday waitlist block](docs/planner.png)
 
-Install a desktop JDK 17 or 21 and Maven 3.9+. Run these commands in the repository root.
+## Run the demo
+
+Download **course-builder-desktop** from a successful [verification run](https://github.com/Louis93621/CS221-course-work/actions/workflows/verify.yml) and extract the entire ZIP. With a desktop Java 17 or 21 runtime, run this command from the directory containing the JAR and its sibling `lib/` folder.
 
 ```sh
-mvn clean verify
-mvn compile exec:java
+java -jar course-builder.jar --demo
 ```
 
-The first launch creates an empty database in `data/scheduler/`. Subsequent
-launches reuse it. Close the application before copying or backing up that
-directory. The Maven build leaves it intact.
+No IDE, Maven installation or database server is required to run the distribution. The demo uses fictional students, ten offerings in the first semester and a temporary SQLite file. It discards changes on normal exit.
 
-## Try the waitlist
+| Try this in the demo | What to look for |
+| --- | --- |
+| Search for **DS 340W** | A [red outline](docs/conflict.png) marks the overlapping CMPSC 221 meetings. **Swap instead** exchanges seats in one transaction. |
+| Clear search, select **ENGL 202C**, then open **Roster** | [Two people are waiting](docs/roster.png). Raise capacity from 3 to 4 to move Maya from second to first, then to 5 to enroll her. |
+| Open **Planner** and choose **Fits my week** | Only unregistered classes that fit around current reservations appear. A full class can still accept a waitlist request. |
+| Choose **Export calendar** | Enter inclusive dates such as 2026-08-24 and 2026-12-11 to save enrolled meetings as a recurring iCalendar file. |
 
-1. In **Admin**, add a semester and a course. Select the course, set **Seats** to 1 and click **Add class**.
-2. Add two students with distinct IDs. Use fictitious data for this exercise.
-3. In **Student**, select the first student in the top bar and click **Enroll**.
-   Select the second student and enroll again.
-4. Open **Class roster**. The first student is scheduled and the second is waitlisted.
-5. Select the first student and choose **Student → Withdraw**. The second
-   student's status changes to scheduled automatically.
+## Start a local database
 
-The selectors above the tabs control the active semester, class and student.
-Removing a class affects only the selected semester. Removing a student
-withdraws them from every semester.
+```sh
+java -jar course-builder.jar --database data/my-semester.sqlite
+```
+
+Reopen the same path to resume. Launching with no arguments offers a demo or a new catalog on first use, then opens `data/course-builder.sqlite` if present. Relative paths resolve from the working directory.
+
+1. In [Manage](docs/manage.png), add a semester, student and course. Create a class with seats, credits, meeting days, start and end times, and optionally a room. Use **Unscheduled** when dates are unknown.
+2. In **Planner**, select the semester and student at the top. Search by code, title or room. A preview changes no records. Select a meeting block to reveal its course, or choose **List** to include untimed registrations.
+3. In **Roster**, select a class to see enrollment and queue positions. **Edit meeting** checks the new time against every registered student's other classes before committing. **Update capacity** can promote multiple students together.
 
 ## Registration rules
 
-- The database allows one registration per student, class and semester.
-- Only scheduled registrations occupy seats. Each request gets a database-generated
-  sequence number so simultaneous timestamps cannot change the queue order.
-- Withdrawing a scheduled student promotes the earliest waiting student.
-  Leaving the waitlist does not free a seat.
-- A withdrawal and its promotion commit together. If the promotion fails,
-  Derby restores the original registration.
+- Each course has at most one offering per semester, one shared weekday pattern, one time interval and one registration per student. Back-to-back meetings are valid. An untimed class occupies no time slot.
+- Enrolled and waitlisted classes both reserve their meeting times. This prevents an automatic promotion from introducing a conflict. Only enrolled classes count toward the credit total.
+- The database assigns a monotonic request ID. Withdrawing an enrolled student promotes the earliest remaining request. Leaving the queue frees no seat. Capacity cannot drop below current enrollment.
+- A swap requires an open destination. Dropping the old seat, promoting its next student and registering the new class succeed or roll back together. A full or conflicting destination leaves the previous roster intact.
+- Removing a class affects the selected semester. Removing the student named in the top selector affects all semesters. Both actions ask for confirmation.
+- Calendar files omit waitlisted and untimed classes and contain no student names or IDs. Weekly recurrences use floating local time and include holidays. Each export creates a new file.
 
-| Source | Responsibility |
+## Bring forward the original data
+
+From the source repository, use the packaged JAR to convert the original database ZIP to a **new** file. Substitute the actual JAR location if it is elsewhere.
+
+```sh
+java -jar target/distribution/course-builder/course-builder.jar --import-course-archive CourseSchedulerDByzh5492.zip data/imported.sqlite
+java -jar target/distribution/course-builder/course-builder.jar --database data/imported.sqlite
+```
+
+The importer verifies the exact archived ZIP by SHA-256, stages a private copy, then validates the result before publishing it. It preserves semester, class, student and registration records. The original schema had no credits or meetings. Imported offerings start at three credits with no scheduled time. Set both in **Roster → Edit meeting**. Request timestamps supply the queue order. If timestamps tie, semester, course code and student ID break ties deterministically. The original arrival order of tied timestamps cannot be recovered.
+
+For an existing, **closed** scheduler Derby directory, use `--import-derby data/scheduler data/imported.sqlite` instead. Only trusted, self-contained stores are supported. Keep the destination outside the source. Existing targets and active Derby stores are rejected. The source and [original NetBeans ZIP](CourseSchedulerYa_NuoHsu.zip) remain unchanged. The application never imports legacy data on startup.
+
+## Build and verify
+
+Use Maven 3.9+ with JDK 17 or 21. The first build downloads the dependencies. Run from the repository root.
+
+```sh
+mvn clean verify
+unzip -q target/course-builder-desktop.zip -d target/distribution
+java -jar target/distribution/course-builder/course-builder.jar --demo
+```
+
+During development, `mvn compile exec:java -Dexec.args="--demo"` launches directly. [Continuous integration](.github/workflows/verify.yml) tests Java 17 and 21, imports the pinned archive with the packaged CLI, then opens the assembled app on a virtual Linux display. The desktop download contains the JAR, its runtime libraries and a quick start. No student database is bundled.
+
+| Component | Design |
 | --- | --- |
-| [MainFrame.java](src/main/java/scheduler/MainFrame.java) | Swing forms, selection and feedback |
-| [Scheduler.java](src/main/java/scheduler/Scheduler.java) | Capacity, waitlists, rosters and removal rules |
-| [Database.java](src/main/java/scheduler/Database.java) | Schema initialization, JDBC resources and transaction boundaries |
-| [schema.sql](src/main/resources/schema.sql) | Constraints, relationships and queue index |
-| [Tests](src/test/java/scheduler) | Derby integration tests and headless Swing interaction tests |
+| [Desktop](src/main/java/scheduler/Desktop.java) and [controller](src/main/java/scheduler/MainFrame.java) | Swing, FlatLaf and Inter. A worker keeps database operations off the event thread and drains outstanding writes on close. |
+| [Planner](src/main/java/scheduler/Plan.java) and [week grid](src/main/java/scheduler/WeekGrid.java) | A single consistent semester snapshot supplies catalog filters, per-student queue positions, course previews and keyboard-accessible meeting blocks. |
+| [Scheduling service](src/main/java/scheduler/Scheduler.java) | Transactional registration, meeting edits, seat exchanges and capacity changes. The service rechecks every constraint when writing. |
+| [Storage](src/main/java/scheduler/Database.java) and [SQLite schema](src/main/resources/sqlite.sql) | Strict tables, foreign keys, uniqueness and indexed queue lookup. The application checks file identity and schema version before use. |
+| [Legacy import](src/main/java/scheduler/LegacyImport.java) | Apache Derby reads temporary copies of earlier stores. Successful imports become independent SQLite files. |
+| [Tests](src/test/java/scheduler) | File-backed SQLite, legacy Derby, eight concurrent requests for one seat, deliberate write failures, restart, archive conversion, Swing interaction and RFC 5545 export. |
 
-## Verification and scope
-
-`mvn clean verify` runs JUnit tests against isolated in-memory and temporary disk databases and builds
-the project. Tests cover queue order, duplicate enrollment, semester isolation,
-rollback after a failed promotion, names containing spaces and reopening
-the database after shutdown.
-[GitHub Actions](.github/workflows/verify.yml) runs the same checks on pushes
-and pull requests.
-
-This is a single-user coursework application. The two views share a database
-and have no access controls. Use sample records only.
-
-The two ZIP files preserve the original NetBeans project and Derby database.
-The maintained version uses embedded Derby and a fresh schema. It does not
-read or migrate those archives, and no separate database server is required.
+This is a single-user planner. The views share permissions, and the file is unencrypted. Use sample records, run one app instance per file and close it before making a backup. Capacity and conflict checks cover the local catalog only. Course prerequisites, multiple sections, travel time and institutional registration systems are outside its scope.

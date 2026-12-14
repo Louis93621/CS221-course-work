@@ -31,3 +31,17 @@ CREATE TABLE schedule (
 );
 
 CREATE INDEX schedule_queue ON schedule (semester, coursecode, status, request_id);
+
+-- migration: class meetings
+ALTER TABLE class ADD COLUMN credits INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE class ADD COLUMN days INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE class ADD COLUMN start_minute INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE class ADD COLUMN end_minute INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE class ADD COLUMN room VARCHAR(80) NOT NULL DEFAULT '';
+
+ALTER TABLE class ADD CONSTRAINT class_credit_range CHECK (credits BETWEEN 1 AND 12);
+ALTER TABLE class ADD CONSTRAINT class_meeting_time CHECK (
+    (days = 0 AND start_minute = 0 AND end_minute = 0)
+    OR (days BETWEEN 1 AND 31 AND start_minute >= 0
+        AND start_minute < end_minute AND end_minute <= 1440)
+);

@@ -1,22 +1,42 @@
-name: Verify course scheduler
+name: Verify Course Builder
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     strategy:
+      fail-fast: false
       matrix:
         java: [17, 21]
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
-      - run: mvn --batch-mode --no-transfer-progress clean verify
+      - name: Run database and desktop tests and assemble distribution
+        run: mvn --batch-mode --no-transfer-progress clean verify
+      - name: Test the packaged importer and open the demo on a virtual display
+        run: |
+          unzip -q target/course-builder-desktop.zip -d target/distribution
+          jar=target/distribution/course-builder/course-builder.jar
+          java -jar "$jar" --import-course-archive CourseSchedulerDByzh5492.zip "$RUNNER_TEMP/course.sqlite"
+          timeout 60s xvfb-run -a java -cp "target/test-classes:$jar" scheduler.DesktopSmoke
+      - uses: actions/upload-artifact@v4
+        if: matrix.java == 17
+        with:
+          name: course-builder-desktop
+          path: target/distribution/course-builder/
+          if-no-files-found: error
