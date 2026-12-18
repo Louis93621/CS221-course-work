@@ -17,44 +17,86 @@ final class Management extends JPanel {
     }
 
     private final JComboBox<String> course = new JComboBox<>();
-    private final JLabel context = label(" ", 13, true, ACCENT);
+    private final JLabel context = label(" ", 14, BOLD, BLUE);
     private final JButton addClass = primary("Add class");
     private final JTextField seats = input("seats", "30");
     private final JLabel classError = feedback("class");
+    private final JPanel side = new JPanel();
 
     Management(Listener listener) {
         super(new BorderLayout());
-        setBackground(BG);
-        var records = new JPanel(new GridLayout(3, 1, 0, 12));
+        setOpaque(false);
+        // Setup is a line with four stations: semester, course, student, class.
+        var records = new JPanel() {
+            @Override protected void paintComponent(Graphics graphics) {
+                // The line between the station roundels, visible in the gaps between the cards.
+                if (getComponentCount() == 0) return;
+                var g = graphics(graphics);
+                g.setColor(INK);
+                var first = getComponent(0).getBounds();
+                var last = getComponent(getComponentCount() - 1).getBounds();
+                g.fillRect(first.x + 33, first.y + 30, 4, last.y - first.y);
+                g.dispose();
+            }
+        };
+        records.setLayout(new BoxLayout(records, BoxLayout.Y_AXIS));
         records.setOpaque(false);
 
         var semester = input("semester", "");
-        records.add(record("Semester", fields(field("Semester name", semester)),
+        records.add(record("Semester", 1, "A term, such as Fall 2026.", fields(field("Semester name", semester)),
                 () -> listener.semester(required(semester, "a semester name", 60)), semester));
 
+        records.add(Box.createVerticalStrut(14));
         var code = input("courseCode", "");
         var title = input("courseTitle", "");
-        records.add(record("Course", fields(field("Course code", code), field("Title", title)),
+        records.add(record("Course", 2, "A catalog entry. Schedule it as a class to offer it.",
+                fields(field("Course code", code), field("Title", title)),
                 () -> listener.course(required(code, "a course code", 40),
                         required(title, "a title", 500)), code, title));
 
+        records.add(Box.createVerticalStrut(14));
         var id = input("studentId", "");
         var first = input("firstName", "");
         var last = input("lastName", "");
-        records.add(record("Student", fields(field("Student ID", id), field("First name", first),
-                        field("Last name", last)),
+        records.add(record("Student", 3, "Someone who can enroll in classes.",
+                fields(field("Student ID", id), field("First name", first), field("Last name", last)),
                 () -> listener.student(required(id, "a student ID", 40),
                         required(first, "a first name", 100), required(last, "a last name", 100)),
                 id, first, last));
 
-        var columns = new JPanel(new GridLayout(1, 2, 16, 0));
-        columns.setBackground(BG);
-        columns.add(records);
-        columns.add(offering(listener));
+        side.setOpaque(false);
+        side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
+        var offering = offering(listener);
+        offering.setAlignmentX(0f);
+        side.add(offering);
+        var columns = new JPanel(new GridLayout(1, 2, 20, 0));
+        columns.setOpaque(false);
+        var recordColumn = new JPanel(new BorderLayout());
+        recordColumn.setOpaque(false);
+        recordColumn.add(records, BorderLayout.NORTH);
+        columns.add(recordColumn);
+        var sideColumn = new JPanel(new BorderLayout());
+        sideColumn.setOpaque(false);
+        sideColumn.add(side, BorderLayout.NORTH);
+        columns.add(sideColumn);
+
+        var introFlow = new FlowLayout(FlowLayout.LEFT, 0, 0);
+        introFlow.setAlignOnBaseline(true);
+        var intro = new JPanel(introFlow);
+        intro.setOpaque(false);
+        intro.setBorder(BorderFactory.createEmptyBorder(0, 0, 16, 0));
+        intro.add(label("Manage", 27, EXTRABOLD, INK));
+        intro.add(Box.createHorizontalStrut(18));
+        intro.add(label("A course is a catalog entry. A class schedules a course in the semester selected at the top.",
+                14, REGULAR, MUTED));
         var body = new JPanel(new BorderLayout());
-        body.setBackground(BG);
-        body.add(columns, BorderLayout.NORTH);
-        var scroll = new JScrollPane(body, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+        body.setOpaque(false);
+        body.add(intro, BorderLayout.NORTH);
+        body.add(columns);
+        var page = paper(new BorderLayout());
+        page.setBorder(BorderFactory.createEmptyBorder(22, 28, 24, 28));
+        page.add(body, BorderLayout.NORTH);
+        var scroll = new JScrollPane(page, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
                 JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setBorder(null);
         scroll.getVerticalScrollBar().setUnitIncrement(20);
@@ -62,39 +104,43 @@ final class Management extends JPanel {
         update(List.of(), null);
     }
 
+    /** Place a component, such as the student removal area, under the class card. */
+    void addBelow(JComponent component) {
+        side.add(Box.createVerticalStrut(18));
+        component.setAlignmentX(0f);
+        side.add(component);
+    }
+
     void update(List<String> courseCodes, String semester) {
         String previous = (String) course.getSelectedItem();
         course.setModel(new DefaultComboBoxModel<>(courseCodes.toArray(String[]::new)));
         if (previous != null && courseCodes.contains(previous)) course.setSelectedItem(previous);
         boolean hasTerm = semester != null && !semester.isBlank();
-        context.setText(hasTerm ? semester : "Select a semester above");
+        context.setText(hasTerm ? semester : "the semester above (none yet)");
         course.setEnabled(!courseCodes.isEmpty());
         addClass.setEnabled(hasTerm && !courseCodes.isEmpty());
         classError.setText(courseCodes.isEmpty() ? "Add a course first." : "");
         classError.setForeground(MUTED);
+        classError.setIcon(null);
     }
 
     private JPanel offering(Listener listener) {
         course.setName("course");
         course.setPrototypeDisplayValue("CMPSC 221");
-        var renderer = new DefaultListCellRenderer();
-        renderer.putClientProperty("html.disable", true);
-        course.setRenderer(renderer);
+        course.setRenderer(renderer());
         context.setName("activeSemester");
-        context.setHorizontalAlignment(SwingConstants.RIGHT);
-        context.setPreferredSize(new Dimension(0, context.getPreferredSize().height));
 
         var rows = new JPanel(new GridLayout(0, 1, 0, 12));
         rows.setOpaque(false);
-        rows.add(field("Course", course));
-        var editor = new MeetingFields(rows, seats, classError);
+        var editor = new MeetingFields(rows, field("Course", course), seats, classError);
         bind(addClass, classError, () -> {
             String code = (String) course.getSelectedItem();
             if (code == null) throw invalid(course, "Select a course.");
             listener.offering(code, number(seats, Integer.MAX_VALUE, "Enter a positive seat count."),
                     editor.credits(), editor.meeting());
         }, seats, editor.credits, editor.start, editor.end, editor.room);
-        return card("Class offering", context, rows, classError, addClass);
+        context.setBorder(BorderFactory.createEmptyBorder(0, 5, 0, 0));
+        return card("Class", 4, "Schedules a course in", context, rows, classError, addClass);
     }
 
     void selectCourse(String code) {
@@ -116,7 +162,7 @@ final class Management extends JPanel {
     static JOptionPane editPane(Scheduler.Offering course, BiConsumer<Integer, Scheduler.Meeting> save) {
         var rows = new JPanel(new GridLayout(0, 1, 0, 12));
         var error = feedback("class");
-        var editor = new MeetingFields(rows, null, error);
+        var editor = new MeetingFields(rows, null, null, error);
         editor.populate(course);
         var body = new JPanel(new BorderLayout(0, 10));
         body.setBorder(BorderFactory.createEmptyBorder(14, 16, 8, 16));
@@ -148,10 +194,10 @@ final class Management extends JPanel {
         private final JTextField end = input("end", "10:15");
         private final JTextField room = input("room", "");
 
-        MeetingFields(JPanel rows, JTextField seats, JLabel error) {
+        MeetingFields(JPanel rows, JComponent lead, JTextField seats, JLabel error) {
             var dayHeader = new JPanel(new BorderLayout());
             dayHeader.setOpaque(false);
-            dayHeader.add(label("Meeting days", 13, true, MUTED), BorderLayout.WEST);
+            dayHeader.add(label("Meeting days", 13, SEMIBOLD, MUTED), BorderLayout.WEST);
             dayHeader.add(unscheduled, BorderLayout.EAST);
             var weekdays = new JPanel(new BorderLayout(0, 4));
             weekdays.setOpaque(false);
@@ -162,14 +208,16 @@ final class Management extends JPanel {
                 for (var day : days) day.setEnabled(timed);
                 start.setEnabled(timed);
                 end.setEnabled(timed);
-                if (error.getForeground().equals(DANGER)) error.setText("");
+                if (error.getForeground().equals(STOP)) {
+                    error.setText("");
+                    error.setIcon(null);
+                }
             });
 
             var creditField = field("Credits (1–12)", credits);
-            rows.add(seats == null ? creditField : fields(field("Seats", seats), creditField));
+            rows.add(seats == null ? creditField : fields(lead, field("Seats", seats), creditField));
             rows.add(weekdays);
-            rows.add(fields(field("Start (HH:mm)", start), field("End (HH:mm)", end)));
-            rows.add(field("Room (optional)", room));
+            rows.add(fields(field("Start (HH:mm)", start), field("End (HH:mm)", end), field("Room (optional)", room)));
         }
 
         void populate(Scheduler.Offering course) {
@@ -236,21 +284,31 @@ final class Management extends JPanel {
         return new IllegalArgumentException(message);
     }
 
-    private static JPanel record(String title, JPanel inputs, Runnable submit, JTextField... fields) {
+    private static JPanel record(String title, int station, String about, JPanel inputs, Runnable submit,
+                                 JTextField... fields) {
         String name = title.toLowerCase(java.util.Locale.ROOT);
         var error = feedback(name);
         var button = secondary("Add " + name);
         bind(button, error, submit, fields);
-        return card(title, null, inputs, error, button);
+        var line = new JPanel(new BorderLayout(10, 0));
+        line.setOpaque(false);
+        line.add(inputs);
+        var buttonColumn = new JPanel(new BorderLayout());
+        buttonColumn.setOpaque(false);
+        buttonColumn.add(button, BorderLayout.SOUTH);
+        line.add(buttonColumn, BorderLayout.EAST);
+        return card(title, station, about, null, line, error, null);
     }
 
     private static void bind(JButton button, JLabel error, Runnable submit, JTextField... fields) {
         button.addActionListener(event -> {
             error.setText("");
+            error.setIcon(null);
             try {
                 submit.run();
             } catch (IllegalArgumentException invalid) {
-                error.setForeground(DANGER);
+                error.setForeground(STOP);
+                error.setIcon(Signal.STOP.icon(13));
                 error.setText(invalid.getMessage());
             }
         });
@@ -258,7 +316,8 @@ final class Management extends JPanel {
     }
 
     private static JLabel feedback(String name) {
-        var message = label(" ", 12, false, DANGER);
+        var message = label(" ", 13, SEMIBOLD, STOP);
+        message.setIconTextGap(6);
         message.setName(name + "Error");
         message.setPreferredSize(new Dimension(0, message.getPreferredSize().height));
         message.setText("");
@@ -266,9 +325,9 @@ final class Management extends JPanel {
     }
 
     private static JTextField input(String name, String initial) {
-        var field = new JTextField(initial, 6);
+        var field = new Field(initial, 6);
         field.setName(name);
-        field.setFont(font(14, false));
+        field.setFont(font(14, REGULAR));
         field.setMargin(new Insets(6, 8, 6, 8));
         return field;
     }
@@ -276,13 +335,13 @@ final class Management extends JPanel {
     private static JCheckBox check(String text, boolean selected) {
         var box = new JCheckBox(text, selected);
         box.setName(text.equals("Unscheduled") ? "unscheduled" : text);
-        box.setFont(font(13, false));
+        box.setFont(font(14, REGULAR));
         box.setOpaque(false);
         return box;
     }
 
     private static JPanel field(String name, JComponent editor) {
-        var caption = label(name, 13, true, MUTED);
+        var caption = label(name, 13, SEMIBOLD, MUTED);
         caption.setLabelFor(editor);
         var panel = new JPanel(new BorderLayout(0, 5));
         panel.setOpaque(false);
@@ -298,22 +357,63 @@ final class Management extends JPanel {
         return panel;
     }
 
-    private static JPanel card(String title, JLabel context, JPanel content, JLabel error, JButton button) {
-        var card = new JPanel(new BorderLayout(0, 9));
-        card.setBackground(WHITE);
-        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(LINE),
-                BorderFactory.createEmptyBorder(14, 18, 14, 18)));
-        var header = new JPanel(new BorderLayout(10, 0));
+    private static JPanel card(String title, int station, String about, JComponent extra, JPanel content,
+                               JLabel error, JButton button) {
+        var card = new JPanel(new BorderLayout(0, 12));
+        card.setBackground(SURFACE);
+        card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(HAIRLINE),
+                BorderFactory.createEmptyBorder(14, 20, 12, 20)));
+        var header = new JPanel(new BorderLayout(12, 0));
         header.setOpaque(false);
-        header.add(label(title, 17, true, INK), BorderLayout.WEST);
-        if (context != null) header.add(context);
-        var footer = new JPanel(new BorderLayout(8, 0));
+        header.add(new Station(station), BorderLayout.WEST);
+        var flow = new FlowLayout(FlowLayout.LEFT, 0, 0);
+        flow.setAlignOnBaseline(true);
+        var words = new JPanel(flow);
+        words.setOpaque(false);
+        words.add(label(title, 18, EXTRABOLD, INK));
+        var note = label(about, 13, REGULAR, MUTED);
+        note.setBorder(BorderFactory.createEmptyBorder(0, 10, 0, 0));
+        words.add(note);
+        if (extra != null) words.add(extra);
+        var wordsWrap = new JPanel(new GridBagLayout());
+        wordsWrap.setOpaque(false);
+        var c = new GridBagConstraints();
+        c.anchor = GridBagConstraints.WEST;
+        c.weightx = 1;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        wordsWrap.add(words, c);
+        header.add(wordsWrap);
+        var footer = new JPanel(new BorderLayout(10, 0));
         footer.setOpaque(false);
         footer.add(error);
-        footer.add(button, BorderLayout.EAST);
+        if (button != null) footer.add(button, BorderLayout.EAST);
         card.add(header, BorderLayout.NORTH);
         card.add(content);
         card.add(footer, BorderLayout.SOUTH);
         return card;
+    }
+
+    /** A numbered station roundel on the setup line. Decorative: the card title carries the meaning. */
+    private static final class Station extends JComponent {
+        private final int number;
+
+        Station(int number) {
+            this.number = number;
+            setPreferredSize(new Dimension(28, 28));
+        }
+
+        @Override protected void paintComponent(Graphics graphics) {
+            var g = graphics(graphics);
+            g.setColor(SURFACE);
+            g.fillOval(1, 1, 26, 26);
+            g.setColor(INK);
+            g.setStroke(new BasicStroke(3f));
+            g.drawOval(2, 2, 24, 24);
+            g.setFont(mono(13, BOLD));
+            var fm = g.getFontMetrics();
+            String text = Integer.toString(number);
+            g.drawString(text, 14 - fm.stringWidth(text) / 2f, 14 + (fm.getAscent() - fm.getDescent()) / 2f);
+            g.dispose();
+        }
     }
 }

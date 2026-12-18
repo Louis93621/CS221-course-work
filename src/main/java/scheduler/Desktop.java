@@ -36,9 +36,10 @@ final class Desktop {
         if (args.length == 0 && !Files.exists(file)) {
             String location = file.toString();
             int[] choice = {-1};
+            // Plain lines: the path can contain any script, and is never read as HTML.
             SwingUtilities.invokeAndWait(() -> choice[0] = JOptionPane.showOptionDialog(null,
-                    "Explore a sample semester, or start with your own empty catalog.\n"
-                    + "The demo discards changes when you close the window.\n\nLocal database: " + location,
+                    Style.lines("Explore a sample semester, or start with your own empty catalog.\n"
+                    + "The demo discards changes when you close the window.\n\nLocal database: " + location),
                     "Course Builder", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE,
                     Style.Glyph.LOGO, new String[]{"Explore demo", "Create database"}, "Explore demo"));
             if (choice[0] < 0) return;
@@ -56,14 +57,15 @@ final class Desktop {
             SwingUtilities.invokeLater(() -> open(database, scheduler, sample));
         } catch (Exception error) {
             SwingUtilities.invokeAndWait(() -> JOptionPane.showMessageDialog(null,
-                    "Could not start Course Builder.\n" + error.getMessage(), "Startup failed", JOptionPane.ERROR_MESSAGE));
+                    Style.lines("Could not start Course Builder.\n" + error.getMessage()), "Startup failed",
+                    JOptionPane.ERROR_MESSAGE));
             throw error;
         }
     }
 
     private static void open(Database database, Scheduler scheduler, boolean demo) {
         var worker = Executors.newSingleThreadExecutor();
-        var window = new JFrame("Course Builder" + (demo ? "   /   Demo" : ""));
+        var window = new JFrame("Course Builder" + (demo ? " · Demo" : ""));
         window.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         window.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) {
